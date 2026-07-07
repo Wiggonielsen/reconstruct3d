@@ -1,0 +1,41 @@
+# --- Python ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# --- Project data & outputs ---
+# vendor/ : cloned/built third-party sources (OpenSplat, brush)
+# projects/ : per-scene reconstruction outputs
+# testdata/ : sample input videos
+# work/ : scratch / intermediate pipeline state
+# target/ : wgpu autotune cache & build artifacts
+vendor/
+projects/
+testdata/
+work/
+target/
+
+# --- Large media / captures ---
+*.mov
+*.MOV
+*.mp4
+*.mkv
+*.avi
+*.ply
+*.splat
+
+# --- Environment & secrets ---
+.env
+.env.*
+
+# --- OS / editor cruft ---
+.DS_Store
+*.swp
+.idea/
