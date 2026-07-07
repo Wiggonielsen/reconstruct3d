@@ -105,6 +105,56 @@ def test_frame_selector_budget():
         assert 3 <= len(kept) <= 10
 
 
+def _cloud_at(points: np.ndarray) -> GaussianCloud:
+    c = _fake_cloud(len(points))
+    c.data["x"], c.data["y"], c.data["z"] = (
+        points[:, 0], points[:, 1], points[:, 2])
+    return c
+
+
+def test_merge_cap_follows_active_backend():
+    from reconstruct3d.updater import _merge_cap
+    cfg = Config.load(None)  # default backend: brush
+    assert _merge_cap(cfg) == DEFAULTS["trainer"]["brush"]["max_gaussians"]
+    cfg = Config.load(None, overrides={"trainer": {"backend": "opensplat"}})
+    assert _merge_cap(cfg) == DEFAULTS["trainer"]["opensplat"]["max_gaussians"]
+
+
+def test_merge_splats_redundancy_and_budget():
+    from reconstruct3d.updater import _merge_splats
+    rng = np.random.default_rng(3)
+    existing_pts = rng.uniform(0, 1, (200, 3)).astype(np.float32)
+    far_pts = existing_pts[:100] + 10.0
+    existing = _cloud_at(existing_pts)
+
+    # Delta on top of existing coverage is redundant -> nothing added.
+    merged, n_added = _merge_splats(existing, _cloud_at(existing_pts.copy()), 10**6)
+    assert n_added == 0 and len(merged) == len(existing)
+
+    # Far-away delta is new coverage -> all added.
+    merged, n_added = _merge_splats(existing, _cloud_at(far_pts), 10**6)
+    assert n_added == 100 and len(merged) == 300
+
+    # The cap trims the ADDED set, never existing coverage.
+    merged, n_added = _merge_splats(existing, _cloud_at(far_pts), 230)
+    assert len(merged) == 230 and n_added == 30
+    assert np.allclose(merged.xyz[:200], existing.xyz)
+
+
+def test_remap_gaussian_ranges():
+    from reconstruct3d.scene_store import remap_gaussian_ranges
+    ranges = [{"capture_id": "cap_001", "start": 0, "count": 6},
+              {"capture_id": "cap_002", "start": 6, "count": 4}]
+    keep = np.array([1, 0, 1, 1, 0, 1, 0, 1, 1, 1], dtype=bool)
+    out = remap_gaussian_ranges(ranges, keep)
+    assert out == [{"capture_id": "cap_001", "start": 0, "count": 4},
+                   {"capture_id": "cap_002", "start": 4, "count": 3}]
+    # Stale ranges (do not tile the array) are rejected, not misremapped.
+    assert remap_gaussian_ranges(ranges, keep[:8]) is None
+    assert remap_gaussian_ranges(
+        [{"capture_id": "cap_001", "start": 2, "count": 8}], keep) is None
+
+
 if __name__ == "__main__":
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     for fn in fns:

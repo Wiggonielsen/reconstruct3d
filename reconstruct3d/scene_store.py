@@ -26,6 +26,28 @@ from .config import Config
 MANIFEST_VERSION = 1
 
 
+def remap_gaussian_ranges(ranges: list[dict], keep) -> list[dict] | None:
+    """Remap provenance ranges after filtering scene.ply with the boolean
+    keep-mask `keep` (row order is preserved by filtering). Returns None if
+    the ranges do not exactly tile the pre-filter array (stale provenance —
+    the caller should discard them rather than keep wrong data)."""
+    ordered = sorted(ranges, key=lambda r: r["start"])
+    pos_in = 0
+    for r in ordered:
+        if r["start"] != pos_in:
+            return None
+        pos_in += r["count"]
+    if pos_in != len(keep):
+        return None
+    out, pos_out = [], 0
+    for r in ordered:
+        kept = int(keep[r["start"]:r["start"] + r["count"]].sum())
+        out.append({"capture_id": r["capture_id"],
+                    "start": pos_out, "count": kept})
+        pos_out += kept
+    return out
+
+
 class SceneStore:
     def __init__(self, root: Path):
         self.root = Path(root)

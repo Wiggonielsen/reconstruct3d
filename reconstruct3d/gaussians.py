@@ -101,9 +101,9 @@ class GaussianCloud:
         return GaussianCloud(np.concatenate([self.data, other.data]),
                              self.field_names)
 
-    def clean_outliers(self, mad_k: float = 12.0) -> "GaussianCloud":
-        """Drop gaussians that diverged during training (OpenSplat's MPS
-        backend intermittently corrupts a fraction of gaussians — upstream
+    def outlier_mask(self, mad_k: float = 12.0) -> np.ndarray:
+        """Keep-mask for gaussians that diverged during training (OpenSplat's
+        MPS backend intermittently corrupts a fraction of gaussians — upstream
         issue #198): positions far outside the robust (median/MAD) scene
         bounds, or absurd scales. Robust to ~50% contamination."""
         pos = self.xyz
@@ -114,18 +114,22 @@ class GaussianCloud:
         scales = np.exp(np.stack([self.data["scale_0"], self.data["scale_1"],
                                   self.data["scale_2"]], axis=1))
         sane_scale = (scales < diag).all(axis=1)
-        keep = in_bounds & sane_scale
+        return in_bounds & sane_scale
+
+    def clean_outliers(self, mad_k: float = 12.0) -> "GaussianCloud":
+        keep = self.outlier_mask(mad_k)
         if not keep.all():
             log.info("Outlier cleanup: dropped %d/%d gaussians (diverged)",
                      int((~keep).sum()), len(self))
         return self.filter(keep)
 
-    def crop_to_cameras(self, camera_centers: np.ndarray, factor: float = 4.0
-                        ) -> "GaussianCloud":
-        """Keep gaussians near the camera path. Distant background points are
-        triangulated from tiny parallax angles (depth error grows ~ Z^2), so
-        the periphery fills with high-uncertainty blobs; the standard
-        practical fix is cropping to the camera-path extent times a factor.
+    def camera_crop_mask(self, camera_centers: np.ndarray, factor: float = 4.0
+                         ) -> np.ndarray:
+        """Keep-mask for gaussians near the camera path. Distant background
+        points are triangulated from tiny parallax angles (depth error grows
+        ~ Z^2), so the periphery fills with high-uncertainty blobs; the
+        standard practical fix is cropping to the camera-path extent times a
+        factor.
 
         The kept volume is the camera bounding box expanded by `factor` times
         its diagonal in every direction. Gaussians larger than a fraction of
@@ -140,7 +144,11 @@ class GaussianCloud:
             [self.data["scale_0"], self.data["scale_1"], self.data["scale_2"]],
             axis=1), -30.0, 30.0))
         sane = scales.max(axis=1) < 0.1 * (diag + 2 * margin)
-        keep = inside & sane
+        return inside & sane
+
+    def crop_to_cameras(self, camera_centers: np.ndarray, factor: float = 4.0
+                        ) -> "GaussianCloud":
+        keep = self.camera_crop_mask(camera_centers, factor)
         if not keep.all():
             log.info("Camera-extent crop (factor %.1f): dropped %d/%d "
                      "peripheral gaussians", factor, int((~keep).sum()), len(self))

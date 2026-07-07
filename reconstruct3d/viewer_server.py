@@ -63,6 +63,8 @@ def make_handler(store: SceneStore):
             n = int(self.headers.get("Content-Length", 0))
             try:
                 payload = json.loads(self.rfile.read(n) or b"{}")
+                if not isinstance(payload, dict):
+                    raise ValueError("expected a JSON object")
                 if "factor" in payload:
                     factor = float(payload["factor"])
                     ref = payload.get("reference")
@@ -73,7 +75,8 @@ def make_handler(store: SceneStore):
                            "points": payload.get("points")}
                 if not (factor > 0):
                     raise ValueError("factor must be positive")
-            except (KeyError, ValueError, ZeroDivisionError, json.JSONDecodeError) as e:
+            except (KeyError, TypeError, ValueError, ZeroDivisionError,
+                    json.JSONDecodeError) as e:
                 self._send_json({"error": str(e)}, 400)
                 return
             store.set_scale(factor, reference=ref)

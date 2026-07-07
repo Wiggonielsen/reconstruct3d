@@ -100,13 +100,21 @@ def run_clean(project: Path, crop_factor: float | None = None,
     import numpy as np
     import pycolmap
 
+    import json
+
+    from .scene_store import remap_gaussian_ranges
+
     store = SceneStore.open(Path(project))
     backup = store.splat_ply.with_suffix(".ply.preclean")
+    ranges_backup = store.splat_ply.with_suffix(".ply.preclean.ranges.json")
     if restore:
         if not backup.exists():
             raise RuntimeError("No pre-clean backup to restore.")
         backup.replace(store.splat_ply)
         GaussianCloud.load_ply(store.splat_ply).save_splat(store.splat_viewer)
+        if ranges_backup.exists():
+            store.set_gaussian_ranges(json.loads(ranges_backup.read_text()))
+            ranges_backup.unlink()
         log.info("Restored scene from %s", backup.name)
         return
     if not store.splat_ply.exists():
@@ -120,10 +128,22 @@ def run_clean(project: Path, crop_factor: float | None = None,
     if not backup.exists():
         import shutil as _sh
         _sh.copy2(store.splat_ply, backup)
+        ranges_backup.write_text(json.dumps(
+            store.read_manifest()["provenance"]["gaussian_ranges"]))
     cloud = GaussianCloud.load_ply(store.splat_ply)
-    cropped = cloud.clean_outliers().crop_to_cameras(cams, factor)
+    keep = cloud.outlier_mask() & cloud.camera_crop_mask(cams, factor)
+    cropped = cloud.filter(keep)
     cropped.save_ply(store.splat_ply)
     cropped.save_splat(store.splat_viewer)
+    # Keep provenance ranges pointing at the right rows of the cropped ply.
+    ranges = store.read_manifest()["provenance"]["gaussian_ranges"]
+    if ranges:
+        new_ranges = remap_gaussian_ranges(ranges, keep)
+        if new_ranges is None:
+            log.warning("Provenance ranges did not match scene.ply; "
+                        "clearing stale ranges")
+            new_ranges = []
+        store.set_gaussian_ranges(new_ranges)
     log.info("Clean: %d -> %d gaussians (crop factor %.1f). "
              "Undo with: reconstruct3d clean %s --restore",
              len(cloud), len(cropped), factor, project)

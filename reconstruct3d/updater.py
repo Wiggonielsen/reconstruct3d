@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import pycolmap
 
+from . import ingest
 from .config import Config
 from .gaussians import GaussianCloud
 from .pipeline import run_capture, _stage
@@ -59,6 +60,14 @@ def _new_capture_project(store: SceneStore, capture_id: str, out_dir: Path) -> i
     log.info("Delta project: %d new images, %d points (dropped %d old-only)",
              n_new, rec.num_points3D(), len(dead))
     return n_new
+
+
+def _merge_cap(cfg) -> int:
+    """Gaussian budget for the merged scene, taken from the ACTIVE trainer
+    backend (using the opensplat cap while training with brush would zero out
+    the update budget once the existing scene exceeds it)."""
+    backend = cfg.get("trainer.backend", "brush")
+    return int(cfg.get(f"trainer.{backend}.max_gaussians", 500_000))
 
 
 def _merge_splats(existing: GaussianCloud, delta: GaussianCloud,
@@ -112,9 +121,29 @@ def run_update(project: Path, video: Path, force: bool = False) -> SceneStore:
     if not store.splat_ply.exists():
         raise RuntimeError("Project has no trained splat; finish `build` first.")
 
-    capture_id = store.next_capture_id()
-    log.info("Update: adding %s as %s", video, capture_id)
-    run_capture(store, cfg, Path(video), capture_id, force)
+    video = Path(video).resolve()
+    if not video.exists():
+        raise FileNotFoundError(video)
+    # Re-running after a mid-update failure must resume the same capture id,
+    # not mint a new one (which would re-extract everything and leave the
+    # half-registered capture's frames orphaned in frames/).
+    fp = ingest.video_fingerprint(video)
+    prev = next((c for c in manifest["captures"]
+                 if c.get("video_fingerprint") == fp), None)
+    merged_ids = {r["capture_id"]
+                  for r in manifest["provenance"]["gaussian_ranges"]}
+    if prev and prev["id"] in merged_ids and not force:
+        raise RuntimeError(
+            f"{video.name} is already part of this scene (capture "
+            f"{prev['id']}). Re-adding it would duplicate content; "
+            "use --force to redo its stages anyway.")
+    if prev:
+        capture_id = prev["id"]
+        log.info("Update: resuming %s for %s", capture_id, video)
+    else:
+        capture_id = store.next_capture_id()
+        log.info("Update: adding %s as %s", video, capture_id)
+    run_capture(store, cfg, video, capture_id, force)
 
     # Stage: register new frames into existing model (same coordinate frame).
     frame_names = sorted(p.name for p in store.capture_frames_dir(capture_id).glob("*.jpg"))
@@ -145,12 +174,16 @@ def run_update(project: Path, video: Path, force: bool = False) -> SceneStore:
     def do_merge():
         existing = GaussianCloud.load_ply(store.splat_ply)
         delta = GaussianCloud.load_ply(delta_ply)
-        max_g = int(cfg.get("trainer.opensplat.max_gaussians", 500_000))
-        merged, n_added = _merge_splats(existing, delta, max_g)
+        merged, n_added = _merge_splats(existing, delta, _merge_cap(cfg))
 
         # extend provenance ranges: existing ranges unchanged, new range appended
         ranges = store.read_manifest()["provenance"]["gaussian_ranges"]
         ranges = [r for r in ranges if r["capture_id"] != capture_id]
+        if ranges and sum(r["count"] for r in ranges) != len(existing):
+            log.warning("Provenance ranges no longer match scene.ply "
+                        "(%d recorded vs %d gaussians); clearing stale ranges",
+                        sum(r["count"] for r in ranges), len(existing))
+            ranges = []
         ranges.append({"capture_id": capture_id,
                        "start": len(existing), "count": n_added})
         backup = store.splat_ply.with_suffix(".ply.bak")

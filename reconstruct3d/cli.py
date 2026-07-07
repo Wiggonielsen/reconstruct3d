@@ -116,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
                       restore=args.restore)
         elif args.cmd == "scale":
             from .scene_store import SceneStore
+            if not args.factor > 0:
+                raise ValueError("--factor must be positive (meters per scene unit)")
             SceneStore.open(args.project).set_scale(args.factor)
             print(f"Scale set: 1 scene unit = {args.factor} m")
     except Exception as e:  # surface clean errors, not tracebacks, unless -v
